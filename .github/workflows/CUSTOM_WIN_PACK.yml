@@ -73,7 +73,9 @@ jobs:
                   arch = "ARM64"
                   cmake_arch = "ARM64"
                   toolset = "v143"
-                  cpu_baseline = ""
+                  cpu_baseline = "NEON"
+                  cpu_dispatch = "NEON"
+                  system_processor = "arm64"
                   with_opencl = "OFF"
                 }
               }
@@ -136,6 +138,14 @@ jobs:
             $cmakeArgs += "-DCPU_BASELINE=$($env:CPU_BASELINE)"
           }
 
+          if (-not [string]::IsNullOrWhiteSpace("$($env:CPU_DISPATCH)")) {
+            $cmakeArgs += "-DCPU_DISPATCH=$($env:CPU_DISPATCH)"
+          }
+
+          if (-not [string]::IsNullOrWhiteSpace("$($env:SYSTEM_PROCESSOR)")) {
+            $cmakeArgs += "-DCMAKE_SYSTEM_PROCESSOR=$($env:SYSTEM_PROCESSOR)"
+          }
+
           cmake @cmakeArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         env:
@@ -143,6 +153,8 @@ jobs:
           CMAKE_ARCH: ${{ matrix.cmake_arch }}
           TOOLSET: ${{ matrix.toolset }}
           CPU_BASELINE: ${{ matrix.cpu_baseline }}
+          CPU_DISPATCH: ${{ matrix.cpu_dispatch }}
+          SYSTEM_PROCESSOR: ${{ matrix.system_processor }}
           WITH_OPENCL: ${{ matrix.with_opencl }}
 
       - name: Build and Install (${{ matrix.arch }})
