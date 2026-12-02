@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: "Git branch, tag, or commit SHA to build (leave blank for current checkout)"
+        description: "Git branch, tag, or commit SHA to build (leave blank for selected branch/commit)"
         required: false
         default: ""
         type: string
@@ -56,6 +56,9 @@ jobs:
                   cmake_arch = "Win32"
                   toolset = "v142"
                   cpu_baseline = "SSE2"
+                  cpu_dispatch = ""
+                  system_processor = ""
+                  with_ipp = "ON"
                   with_opencl = "ON"
                 }
               }
@@ -65,6 +68,9 @@ jobs:
                   cmake_arch = "x64"
                   toolset = "v142"
                   cpu_baseline = "SSE3"
+                  cpu_dispatch = ""
+                  system_processor = ""
+                  with_ipp = "ON"
                   with_opencl = "ON"
                 }
               }
@@ -76,6 +82,7 @@ jobs:
                   cpu_baseline = "NEON"
                   cpu_dispatch = "NEON"
                   system_processor = "arm64"
+                  with_ipp = "OFF"
                   with_opencl = "OFF"
                 }
               }
@@ -95,8 +102,8 @@ jobs:
       - name: Checkout OpenCV
         uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.ref || github.sha }}
-          fetch-depth: 0
+          ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: 1
 
       - name: Configure CMake (${{ matrix.arch }})
         shell: pwsh
@@ -126,6 +133,7 @@ jobs:
             "-DWITH_CUDA=OFF",
             "-DWITH_LAPACK=OFF",
             "-DWITH_TBB=OFF",
+            "-DWITH_IPP=$($env:WITH_IPP)",
             "-DWITH_OPENCL=$($env:WITH_OPENCL)",
             "-DOPENCV_GENERATE_SETUPVARS=ON"
           )
@@ -155,6 +163,7 @@ jobs:
           CPU_BASELINE: ${{ matrix.cpu_baseline }}
           CPU_DISPATCH: ${{ matrix.cpu_dispatch }}
           SYSTEM_PROCESSOR: ${{ matrix.system_processor }}
+          WITH_IPP: ${{ matrix.with_ipp }}
           WITH_OPENCL: ${{ matrix.with_opencl }}
 
       - name: Build and Install (${{ matrix.arch }})
