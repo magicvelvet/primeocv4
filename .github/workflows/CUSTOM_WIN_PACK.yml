@@ -77,19 +77,15 @@ jobs:
             }
           }
 
-          $json = ($entries | ConvertTo-Json -Compress)
-          if ($entries.Count -eq 1) {
-            $json = "[$json]"
-          }
-          "matrix=$json" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          $matrix = @{ include = @($entries) } | ConvertTo-Json -Depth 10 -Compress
+          "matrix=$matrix" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
   build:
     needs: prepare
     runs-on: windows-2022
     strategy:
       fail-fast: false
-      matrix:
-        target: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     steps:
       - name: Checkout OpenCV
         uses: actions/checkout@v6
@@ -97,7 +93,7 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           fetch-depth: 0
 
-      - name: Configure CMake (${{ matrix.target.arch }})
+      - name: Configure CMake (${{ matrix.arch }})
         shell: pwsh
         run: |
           $srcDir = "$($env:GITHUB_WORKSPACE)"
@@ -137,12 +133,12 @@ jobs:
           cmake @cmakeArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         env:
-          TARGET_ARCH: ${{ matrix.target.arch }}
-          CMAKE_ARCH: ${{ matrix.target.cmake_arch }}
-          CPU_BASELINE: ${{ matrix.target.cpu_baseline }}
-          WITH_OPENCL: ${{ matrix.target.with_opencl }}
+          TARGET_ARCH: ${{ matrix.arch }}
+          CMAKE_ARCH: ${{ matrix.cmake_arch }}
+          CPU_BASELINE: ${{ matrix.cpu_baseline }}
+          WITH_OPENCL: ${{ matrix.with_opencl }}
 
-      - name: Build and Install (${{ matrix.target.arch }})
+      - name: Build and Install (${{ matrix.arch }})
         shell: pwsh
         run: |
           $buildDir = "$($env:GITHUB_WORKSPACE)\build-$($env:TARGET_ARCH)"
@@ -155,12 +151,11 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
         env:
-          TARGET_ARCH: ${{ matrix.target.arch }}
+          TARGET_ARCH: ${{ matrix.arch }}
 
-      - name: Upload Artifacts (${{ matrix.target.arch }})
+      - name: Upload Artifacts (${{ matrix.arch }})
         uses: actions/upload-artifact@v7
         with:
-          name: opencv-win-${{ matrix.target.arch }}-${{ inputs.configurations }}
-          path: install-${{ matrix.target.arch }}/
+          name: opencv-win-${{ matrix.arch }}-${{ inputs.configurations }}
+          path: install-${{ matrix.arch }}/
           if-no-files-found: error
-
