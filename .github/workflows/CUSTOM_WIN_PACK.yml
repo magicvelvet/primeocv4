@@ -54,6 +54,7 @@ jobs:
                 @{
                   arch = "x86"
                   cmake_arch = "Win32"
+                  toolset = "v142"
                   cpu_baseline = "SSE2"
                   with_opencl = "ON"
                 }
@@ -62,6 +63,7 @@ jobs:
                 @{
                   arch = "x64"
                   cmake_arch = "x64"
+                  toolset = "v142"
                   cpu_baseline = "SSE3"
                   with_opencl = "ON"
                 }
@@ -70,8 +72,7 @@ jobs:
                 @{
                   arch = "ARM64"
                   cmake_arch = "ARM64"
-                  toolset = "v142"
-                  system_version = "10.0.22621.0"
+                  toolset = "v143"
                   cpu_baseline = ""
                   with_opencl = "OFF"
                 }
@@ -95,12 +96,6 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           fetch-depth: 0
 
-      - name: List installed Windows SDKs
-        shell: pwsh
-        run: |
-          Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Include" -Directory -ErrorAction SilentlyContinue |
-            Select-Object -ExpandProperty Name
-
       - name: Configure CMake (${{ matrix.arch }})
         shell: pwsh
         run: |
@@ -113,7 +108,6 @@ jobs:
             "-B", $buildDir,
             "-G", "Visual Studio 17 2022",
             "-A", "$($env:CMAKE_ARCH)",
-            "-T", "v142",
             "-DCMAKE_INSTALL_PREFIX=$installDir",
             "-DBUILD_SHARED_LIBS=ON",
             "-DBUILD_opencv_world=${{ inputs.opencv_world }}",
@@ -138,10 +132,6 @@ jobs:
             $cmakeArgs += @("-T", "$($env:TOOLSET)")
           }
 
-          if ("$($env:TARGET_ARCH)" -eq "ARM64" -and -not [string]::IsNullOrWhiteSpace("$($env:SYSTEM_VERSION)")) {
-            $cmakeArgs += "-DCMAKE_SYSTEM_VERSION=$($env:SYSTEM_VERSION)"
-          }
-
           if (-not [string]::IsNullOrWhiteSpace("$($env:CPU_BASELINE)")) {
             $cmakeArgs += "-DCPU_BASELINE=$($env:CPU_BASELINE)"
           }
@@ -151,8 +141,7 @@ jobs:
         env:
           TARGET_ARCH: ${{ matrix.arch }}
           CMAKE_ARCH: ${{ matrix.cmake_arch }}
-          TOOLSET: ${{ matrix.target.toolset }}
-          SYSTEM_VERSION: ${{ matrix.target.system_version }}
+          TOOLSET: ${{ matrix.toolset }}
           CPU_BASELINE: ${{ matrix.cpu_baseline }}
           WITH_OPENCL: ${{ matrix.with_opencl }}
 
