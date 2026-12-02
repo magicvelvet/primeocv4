@@ -70,6 +70,8 @@ jobs:
                 @{
                   arch = "ARM64"
                   cmake_arch = "ARM64"
+                  toolset = "v142"
+                  system_version = "10.0.22621.0"
                   cpu_baseline = ""
                   with_opencl = "OFF"
                 }
@@ -92,6 +94,12 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
           fetch-depth: 0
+
+      - name: List installed Windows SDKs
+        shell: pwsh
+        run: |
+          Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Include" -Directory -ErrorAction SilentlyContinue |
+            Select-Object -ExpandProperty Name
 
       - name: Configure CMake (${{ matrix.arch }})
         shell: pwsh
@@ -126,6 +134,14 @@ jobs:
             "-DOPENCV_GENERATE_SETUPVARS=ON"
           )
 
+          if (-not [string]::IsNullOrWhiteSpace("$($env:TOOLSET)")) {
+            $cmakeArgs += @("-T", "$($env:TOOLSET)")
+          }
+
+          if ("$($env:TARGET_ARCH)" -eq "ARM64" -and -not [string]::IsNullOrWhiteSpace("$($env:SYSTEM_VERSION)")) {
+            $cmakeArgs += "-DCMAKE_SYSTEM_VERSION=$($env:SYSTEM_VERSION)"
+          }
+
           if (-not [string]::IsNullOrWhiteSpace("$($env:CPU_BASELINE)")) {
             $cmakeArgs += "-DCPU_BASELINE=$($env:CPU_BASELINE)"
           }
@@ -135,6 +151,8 @@ jobs:
         env:
           TARGET_ARCH: ${{ matrix.arch }}
           CMAKE_ARCH: ${{ matrix.cmake_arch }}
+          TOOLSET: ${{ matrix.target.toolset }}
+          SYSTEM_VERSION: ${{ matrix.target.system_version }}
           CPU_BASELINE: ${{ matrix.cpu_baseline }}
           WITH_OPENCL: ${{ matrix.with_opencl }}
 
