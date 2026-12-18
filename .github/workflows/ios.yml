@@ -1,0 +1,178 @@
+name: iOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git branch, tag, or commit SHA to build (leave blank for selected branch/commit)"
+        required: false
+        default: ""
+        type: string
+      targets:
+        description: "Target platforms/architectures to build"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - iphoneos-arm64
+          - iphonesimulator-arm64
+          - iphonesimulator-x86_64
+      configurations:
+        description: "Build configuration(s) (e.g. Release or Release;Debug)"
+        required: true
+        default: "Release"
+        type: string
+      deployment_target:
+        description: "Minimum iOS deployment target (e.g. 15.0 or 17.0)"
+        required: true
+        default: "15.0"
+        type: string
+      opencv_world:
+        description: "Build single combined module (BUILD_opencv_world=ON or OFF)"
+        required: true
+        default: "ON"
+        type: choice
+        options:
+          - "ON"
+          - "OFF"
+
+jobs:
+  prepare:
+    runs-on: macos-26
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - id: set-matrix
+        shell: pwsh
+        run: |
+          $selected = "${{ inputs.targets }}"
+          if ($selected -eq "all") {
+            $slices = @("iphoneos-arm64", "iphonesimulator-arm64", "iphonesimulator-x86_64")
+          } else {
+            $slices = @($selected)
+          }
+
+          $entries = foreach ($slice in $slices) {
+            switch ($slice) {
+              "iphoneos-arm64" {
+                @{
+                  id = "iphoneos-arm64"
+                  sdk = "iphoneos"
+                  arch = "arm64"
+                  cmake_system_name = "iOS"
+                  cmake_osx_architectures = "arm64"
+                  cpu_baseline = "NEON"
+                  cpu_dispatch = "NEON"
+                }
+              }
+              "iphonesimulator-arm64" {
+                @{
+                  id = "iphonesimulator-arm64"
+                  sdk = "iphonesimulator"
+                  arch = "arm64"
+                  cmake_system_name = "iOS"
+                  cmake_osx_architectures = "arm64"
+                  cpu_baseline = "NEON"
+                  cpu_dispatch = "NEON"
+                }
+              }
+              "iphonesimulator-x86_64" {
+                @{
+                  id = "iphonesimulator-x86_64"
+                  sdk = "iphonesimulator"
+                  arch = "x86_64"
+                  cmake_system_name = "iOS"
+                  cmake_osx_architectures = "x86_64"
+                  cpu_baseline = "SSE3"
+                  cpu_dispatch = ""
+                }
+              }
+            }
+          }
+
+          $matrix = @{ include = @($entries) } | ConvertTo-Json -Depth 10 -Compress
+          "matrix=$matrix" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+  build:
+    needs: prepare
+    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - name: Checkout OpenCV
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: 1
+
+      - name: Configure and Build Dynamic OpenCV (${{ matrix.id }})
+        shell: pwsh
+        run: |
+          $srcDir = "$($env:GITHUB_WORKSPACE)"
+          $configs = "${{ inputs.configurations }}".Split(";", [System.StringSplitOptions]::RemoveEmptyEntries)
+          $deploymentTarget = "${{ inputs.deployment_target }}"
+          $worldFlag = if ("${{ inputs.opencv_world }}" -eq "ON") { "ON" } else { "OFF" }
+
+          foreach ($cfg in $configs) {
+            $trimmed = $cfg.Trim()
+            $buildDir = "$($env:GITHUB_WORKSPACE)/build-$($env:SLICE_ID)-$trimmed"
+            $installDir = "$($env:GITHUB_WORKSPACE)/install-$($env:SLICE_ID)-$trimmed"
+
+            $cmakeArgs = @(
+              "-S", $srcDir,
+              "-B", $buildDir,
+              "-G", "Xcode",
+              "-DCMAKE_SYSTEM_NAME=$($env:CMAKE_SYSTEM_NAME)",
+              "-DCMAKE_OSX_SYSROOT=$($env:SDK)",
+              "-DCMAKE_OSX_ARCHITECTURES=$($env:CMAKE_OSX_ARCHITECTURES)",
+              "-DCMAKE_OSX_DEPLOYMENT_TARGET=$deploymentTarget",
+              "-DCMAKE_INSTALL_PREFIX=$installDir",
+              "-DBUILD_SHARED_LIBS=ON",
+              "-DAPPLE_FRAMEWORK=ON",
+              "-DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO",
+              "-DBUILD_opencv_world=$worldFlag",
+              "-DBUILD_TESTS=OFF",
+              "-DBUILD_PERF_TESTS=OFF",
+              "-DBUILD_EXAMPLES=OFF",
+              "-DBUILD_DOCS=OFF",
+              "-DBUILD_opencv_python3=OFF",
+              "-DBUILD_opencv_python2=OFF",
+              "-DBUILD_opencv_java=OFF",
+              "-DWITH_CUDA=OFF",
+              "-DWITH_LAPACK=OFF",
+              "-DWITH_TBB=OFF",
+              "-DWITH_IPP=OFF",
+              "-DWITH_OPENCL=OFF",
+              "-DOPENCV_ENABLE_NONFREE=OFF"
+            )
+
+            if (-not [string]::IsNullOrWhiteSpace("$($env:CPU_BASELINE)")) {
+              $cmakeArgs += "-DCPU_BASELINE=$($env:CPU_BASELINE)"
+            }
+
+            if (-not [string]::IsNullOrWhiteSpace("$($env:CPU_DISPATCH)")) {
+              $cmakeArgs += "-DCPU_DISPATCH=$($env:CPU_DISPATCH)"
+            }
+
+            cmake @cmakeArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            cmake --build $buildDir --config $trimmed --target install --parallel
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+        env:
+          SLICE_ID: ${{ matrix.id }}
+          SDK: ${{ matrix.sdk }}
+          CMAKE_SYSTEM_NAME: ${{ matrix.cmake_system_name }}
+          CMAKE_OSX_ARCHITECTURES: ${{ matrix.cmake_osx_architectures }}
+          CPU_BASELINE: ${{ matrix.cpu_baseline }}
+          CPU_DISPATCH: ${{ matrix.cpu_dispatch }}
+
+      - name: Upload Artifacts (${{ matrix.id }})
+        uses: actions/upload-artifact@v7
+        with:
+          name: opencv-ios-shared-${{ matrix.id }}-${{ inputs.configurations }}
+          path: install-${{ matrix.id }}-*/
+          if-no-files-found: error
