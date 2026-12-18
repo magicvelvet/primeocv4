@@ -82,8 +82,8 @@ jobs:
                   cpu_baseline = "NEON"
                   cpu_dispatch = "NEON"
                   system_processor = "arm64"
-                  with_ipp = "OFF"
-                  with_opencl = "OFF"
+                  with_ipp = "ON"
+                  with_opencl = "ON"
                 }
               }
             }
