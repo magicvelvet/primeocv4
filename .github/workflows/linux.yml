@@ -109,11 +109,15 @@ jobs:
             bash -lc '
               set -euo pipefail
 
+              export MANPATH="${MANPATH:-}"
+
               # Enable devtoolset if present in manylinux2014
               for dt in /opt/rh/devtoolset-*/enable; do
                 if [ -r "$dt" ]; then
+                  set +u
                   # shellcheck disable=SC1090
                   source "$dt"
+                  set -u
                 fi
               done
 
