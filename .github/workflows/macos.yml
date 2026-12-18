@@ -1,0 +1,157 @@
+name: Pack Shared for macOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git branch, tag, or commit SHA to build (leave blank for selected branch/commit)"
+        required: false
+        default: ""
+        type: string
+      archs:
+        description: "macOS architectures to build"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - arm64
+          - x86_64
+      macos_deployment_target:
+        description: "Minimum macOS deployment target (e.g. 13.0, 14.0, 15.0, 26.0)"
+        required: true
+        default: "14.0"
+        type: string
+      configurations:
+        description: "Build configuration(s) (e.g. Release or Release;Debug)"
+        required: true
+        default: "Release"
+        type: string
+      opencv_world:
+        description: "Build single combined opencv_world shared library (ON or OFF)"
+        required: true
+        default: "ON"
+        type: choice
+        options:
+          - "ON"
+          - "OFF"
+
+jobs:
+  prepare:
+    runs-on: macos-26
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - id: set-matrix
+        shell: pwsh
+        run: |
+          $selected = "${{ inputs.archs }}"
+          if ($selected -eq "all") {
+            $archList = @("arm64", "x86_64")
+          } else {
+            $archList = @($selected)
+          }
+
+          $entries = foreach ($arch in $archList) {
+            switch ($arch) {
+              "arm64" {
+                @{
+                  arch = "arm64"
+                  cmake_osx_architectures = "arm64"
+                  cpu_baseline = "NEON"
+                  cpu_dispatch = "NEON"
+                }
+              }
+              "x86_64" {
+                @{
+                  arch = "x86_64"
+                  cmake_osx_architectures = "x86_64"
+                  cpu_baseline = "SSE3"
+                  cpu_dispatch = ""
+                }
+              }
+            }
+          }
+
+          $matrix = @{ include = @($entries) } | ConvertTo-Json -Depth 10 -Compress
+          "matrix=$matrix" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+  build:
+    needs: prepare
+    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - name: Checkout OpenCV
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: 1
+
+      - name: Configure and Build Shared macOS OpenCV (${{ matrix.arch }})
+        shell: pwsh
+        run: |
+          $srcDir = "$($env:GITHUB_WORKSPACE)"
+          $configs = "${{ inputs.configurations }}".Split(";", [System.StringSplitOptions]::RemoveEmptyEntries)
+          $deploymentTarget = "${{ inputs.macos_deployment_target }}"
+          $worldFlag = if ("${{ inputs.opencv_world }}" -eq "ON") { "ON" } else { "OFF" }
+
+          foreach ($cfg in $configs) {
+            $trimmed = $cfg.Trim()
+            $buildDir = "$($env:GITHUB_WORKSPACE)/build-macos-$($env:TARGET_ARCH)-$trimmed"
+            $installDir = "$($env:GITHUB_WORKSPACE)/install-macos-$($env:TARGET_ARCH)-$trimmed"
+
+            $cmakeArgs = @(
+              "-S", $srcDir,
+              "-B", $buildDir,
+              "-G", "Xcode",
+              "-DCMAKE_SYSTEM_NAME=Darwin",
+              "-DCMAKE_OSX_SYSROOT=macosx",
+              "-DCMAKE_OSX_ARCHITECTURES=$($env:CMAKE_OSX_ARCHITECTURES)",
+              "-DCMAKE_OSX_DEPLOYMENT_TARGET=$deploymentTarget",
+              "-DCMAKE_INSTALL_PREFIX=$installDir",
+              "-DBUILD_SHARED_LIBS=ON",
+              "-DBUILD_opencv_world=$worldFlag",
+              "-DBUILD_TESTS=OFF",
+              "-DBUILD_PERF_TESTS=OFF",
+              "-DBUILD_EXAMPLES=OFF",
+              "-DBUILD_DOCS=OFF",
+              "-DBUILD_opencv_python3=OFF",
+              "-DBUILD_opencv_python2=OFF",
+              "-DBUILD_opencv_java=OFF",
+              "-DWITH_CUDA=OFF",
+              "-DWITH_LAPACK=OFF",
+              "-DWITH_TBB=OFF",
+              "-DWITH_IPP=OFF",
+              "-DWITH_OPENCL=OFF",
+              "-DOPENCV_ENABLE_NONFREE=OFF"
+            )
+
+            if (-not [string]::IsNullOrWhiteSpace("$($env:CPU_BASELINE)")) {
+              $cmakeArgs += "-DCPU_BASELINE=$($env:CPU_BASELINE)"
+            }
+
+            if (-not [string]::IsNullOrWhiteSpace("$($env:CPU_DISPATCH)")) {
+              $cmakeArgs += "-DCPU_DISPATCH=$($env:CPU_DISPATCH)"
+            }
+
+            cmake @cmakeArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            cmake --build $buildDir --config $trimmed --target install --parallel
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+          CMAKE_OSX_ARCHITECTURES: ${{ matrix.cmake_osx_architectures }}
+          CPU_BASELINE: ${{ matrix.cpu_baseline }}
+          CPU_DISPATCH: ${{ matrix.cpu_dispatch }}
+
+      - name: Upload Artifacts (${{ matrix.arch }})
+        uses: actions/upload-artifact@v7
+        with:
+          name: opencv-macos-${{ matrix.arch }}-${{ inputs.configurations }}
+          path: install-macos-${{ matrix.arch }}-*/
+          if-no-files-found: error
+          
