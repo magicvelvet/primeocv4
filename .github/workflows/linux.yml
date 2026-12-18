@@ -89,6 +89,7 @@ jobs:
       - name: Build Shared .so Inside manylinux (${{ matrix.arch }})
         shell: bash
         run: |
+
           set -euo pipefail
 
           IMAGE="${{ matrix.image }}"
@@ -108,6 +109,30 @@ jobs:
             bash -lc '
               set -euo pipefail
 
+              # Enable devtoolset if present in manylinux2014
+              for dt in /opt/rh/devtoolset-*/enable; do
+                if [ -r "$dt" ]; then
+                  # shellcheck disable=SC1090
+                  source "$dt"
+                fi
+              done
+
+              export PATH="/opt/python/cp312-cp312/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+              if ! command -v cmake >/dev/null 2>&1; then
+                if command -v pip >/dev/null 2>&1; then
+                  pip install --no-cache-dir cmake ninja
+                elif command -v yum >/dev/null 2>&1; then
+                  yum install -y cmake ninja-build make gcc gcc-c++
+                fi
+              fi
+
+              if command -v ninja >/dev/null 2>&1; then
+                GENERATOR="Ninja"
+              else
+                GENERATOR="Unix Makefiles"
+              fi
+
               IFS=";" read -ra CFGS <<< "$CONFIGURATIONS"
               for raw_cfg in "${CFGS[@]}"; do
                 cfg="$(echo "$raw_cfg" | xargs)"
@@ -116,7 +141,7 @@ jobs:
                 build_dir="/work/build-linux-${TARGET_ARCH}-${cfg}"
                 install_dir="/work/install-linux-${TARGET_ARCH}-${cfg}"
 
-                cmake -S /work -B "$build_dir" -G Ninja \
+                cmake -S /work -B "$build_dir" -G "$GENERATOR" \
                   -DCMAKE_BUILD_TYPE="$cfg" \
                   -DCMAKE_INSTALL_PREFIX="$install_dir" \
                   -DBUILD_SHARED_LIBS=ON \
