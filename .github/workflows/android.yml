@@ -1,0 +1,180 @@
+name: Pack Dynamic for Android
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git branch, tag, or commit SHA to build (leave blank for selected branch/commit)"
+        required: false
+        default: ""
+        type: string
+      abis:
+        description: "Android ABIs to build"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - arm64-v8a
+          - armeabi-v7a
+          - x86_64
+          - x86
+      android_platform:
+        description: "Minimum Android API level (e.g. android-21, android-24, android-26)"
+        required: true
+        default: "android-24"
+        type: string
+      ndk_version:
+        description: "Optional NDK version (e.g. 26.2.11394342 or r26c); leave blank to use runner default"
+        required: false
+        default: ""
+        type: string
+      configurations:
+        description: "Build configuration(s) (e.g. Release or Release;Debug)"
+        required: true
+        default: "Release"
+        type: string
+      opencv_world:
+        description: "Build single combined opencv_world shared library (ON or OFF)"
+        required: true
+        default: "ON"
+        type: choice
+        options:
+          - "ON"
+          - "OFF"
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - id: set-matrix
+        shell: pwsh
+        run: |
+          $selected = "${{ inputs.abis }}"
+          if ($selected -eq "all") {
+            $abiList = @("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+          } else {
+            $abiList = @($selected)
+          }
+
+          $entries = foreach ($abi in $abiList) {
+            @{
+              abi = $abi
+            }
+          }
+
+          $matrix = @{ include = @($entries) } | ConvertTo-Json -Depth 10 -Compress
+          "matrix=$matrix" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+  build:
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - name: Install Build Tools & Ninja
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build cmake
+
+      - name: Resolve Android NDK Path
+        id: ndk
+        shell: bash
+        run: |
+          NDK_ROOT=""
+          if [ -n "${{ inputs.ndk_version }}" ]; then
+            if [ -n "${ANDROID_SDK_ROOT:-}" ] && command -v sdkmanager >/dev/null 2>&1; then
+              yes | sdkmanager --install "ndk;${{ inputs.ndk_version }}" >/dev/null || true
+            fi
+            if [ -d "${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}/ndk/${{ inputs.ndk_version }}" ]; then
+              NDK_ROOT="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}/ndk/${{ inputs.ndk_version }}"
+            fi
+          fi
+
+          if [ -z "$NDK_ROOT" ]; then
+            if [ -n "${ANDROID_NDK_HOME:-}" ] && [ -d "$ANDROID_NDK_HOME" ]; then
+              NDK_ROOT="$ANDROID_NDK_HOME"
+            elif [ -n "${ANDROID_NDK_LATEST_HOME:-}" ] && [ -d "$ANDROID_NDK_LATEST_HOME" ]; then
+              NDK_ROOT="$ANDROID_NDK_LATEST_HOME"
+            elif [ -d "${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}/ndk" ]; then
+              NDK_ROOT="$(find "${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+            fi
+          fi
+
+          if [ -z "$NDK_ROOT" ] || [ ! -f "$NDK_ROOT/build/cmake/android.toolchain.cmake" ]; then
+            echo "Could not locate a valid Android NDK with build/cmake/android.toolchain.cmake" >&2
+            exit 1
+          fi
+
+          echo "Using NDK_ROOT=$NDK_ROOT"
+          echo "ndk_root=$NDK_ROOT" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout OpenCV
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: 1
+
+      - name: Configure and Build OpenCV (${{ matrix.abi }})
+        shell: pwsh
+        run: |
+          $srcDir = "$($env:GITHUB_WORKSPACE)"
+          $ndkRoot = "${{ steps.ndk.outputs.ndk_root }}"
+          $toolchainFile = Join-Path $ndkRoot "build/cmake/android.toolchain.cmake"
+          $platform = "${{ inputs.android_platform }}"
+          $worldFlag = if ("${{ inputs.opencv_world }}" -eq "ON") { "ON" } else { "OFF" }
+          $configs = "${{ inputs.configurations }}".Split(";", [System.StringSplitOptions]::RemoveEmptyEntries)
+
+          foreach ($cfg in $configs) {
+            $trimmed = $cfg.Trim()
+            $buildDir = "$($env:GITHUB_WORKSPACE)/build-$($env:ANDROID_ABI)-$trimmed"
+            $installDir = "$($env:GITHUB_WORKSPACE)/install-$($env:ANDROID_ABI)-$trimmed"
+
+            $cmakeArgs = @(
+              "-S", $srcDir,
+              "-B", $buildDir,
+              "-G", "Ninja",
+              "-DCMAKE_TOOLCHAIN_FILE=$toolchainFile",
+              "-DANDROID_ABI=$($env:ANDROID_ABI)",
+              "-DANDROID_PLATFORM=$platform",
+              "-DANDROID_STL=c++_shared",
+              "-DCMAKE_BUILD_TYPE=$trimmed",
+              "-DCMAKE_INSTALL_PREFIX=$installDir",
+              "-DBUILD_SHARED_LIBS=ON",
+              "-DBUILD_opencv_world=$worldFlag",
+              "-DBUILD_TESTS=OFF",
+              "-DBUILD_PERF_TESTS=OFF",
+              "-DBUILD_EXAMPLES=OFF",
+              "-DBUILD_DOCS=OFF",
+              "-DBUILD_ANDROID_EXAMPLES=OFF",
+              "-DBUILD_opencv_python3=OFF",
+              "-DBUILD_opencv_python2=OFF",
+              "-DBUILD_opencv_java=OFF",
+              "-DBUILD_FAT_JAVA_LIB=OFF",
+              "-DWITH_CUDA=OFF",
+              "-DWITH_LAPACK=OFF",
+              "-DWITH_TBB=OFF",
+              "-DWITH_IPP=OFF",
+              "-DWITH_OPENCL=OFF",
+              "-DOPENCV_ENABLE_NONFREE=OFF"
+            )
+
+            cmake @cmakeArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            cmake --build $buildDir --target install --parallel
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+        env:
+          ANDROID_ABI: ${{ matrix.abi }}
+
+      - name: Upload Artifacts (${{ matrix.abi }})
+        uses: actions/upload-artifact@v7
+        with:
+          name: opencv-android-shared-${{ matrix.abi }}-${{ inputs.configurations }}
+          path: install-${{ matrix.abi }}-*/
+          if-no-files-found: error
