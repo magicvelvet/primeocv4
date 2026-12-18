@@ -1,0 +1,149 @@
+name: Linux via manylinux
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git branch, tag, or commit SHA to build (leave blank for selected branch/commit)"
+        required: false
+        default: ""
+        type: string
+      archs:
+        description: "Linux architectures to build"
+        required: true
+        default: "x86_64"
+        type: choice
+        options:
+          - all
+          - x86_64
+          - aarch64
+      manylinux_image:
+        description: "manylinux baseline image (manylinux_2_28 or manylinux2014)"
+        required: true
+        default: "manylinux_2_28"
+        type: choice
+        options:
+          - manylinux_2_28
+          - manylinux2014
+      configurations:
+        description: "Build configuration(s) (e.g. Release or Release;Debug)"
+        required: true
+        default: "Release"
+        type: string
+      opencv_world:
+        description: "Build single combined opencv_world shared library (ON or OFF)"
+        required: true
+        default: "ON"
+        type: choice
+        options:
+          - "ON"
+          - "OFF"
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - id: set-matrix
+        shell: pwsh
+        run: |
+          $selected = "${{ inputs.archs }}"
+          if ($selected -eq "all") {
+            $archList = @("x86_64", "aarch64")
+          } else {
+            $archList = @($selected)
+          }
+
+          $entries = foreach ($arch in $archList) {
+            $imageRepo = switch ($arch) {
+              "x86_64"  { "quay.io/pypa/${{ inputs.manylinux_image }}_x86_64" }
+              "aarch64" { "quay.io/pypa/${{ inputs.manylinux_image }}_aarch64" }
+            }
+            @{
+              arch = $arch
+              image = $imageRepo
+            }
+          }
+
+          $matrix = @{ include = @($entries) } | ConvertTo-Json -Depth 10 -Compress
+          "matrix=$matrix" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+  build:
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - name: Checkout OpenCV
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: 1
+
+      - name: Set Up QEMU for Cross-Architecture Containers (${{ matrix.arch }})
+        if: matrix.arch == 'aarch64'
+        uses: docker/setup-qemu-action@v3
+
+      - name: Build Shared .so Inside manylinux (${{ matrix.arch }})
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          IMAGE="${{ matrix.image }}"
+          CONFIGURATIONS="${{ inputs.configurations }}"
+          WORLD_FLAG="${{ inputs.opencv_world }}"
+          ARCH="${{ matrix.arch }}"
+
+          docker pull "$IMAGE"
+
+          docker run --rm \
+            -e "CONFIGURATIONS=$CONFIGURATIONS" \
+            -e "WORLD_FLAG=$WORLD_FLAG" \
+            -e "TARGET_ARCH=$ARCH" \
+            -v "$GITHUB_WORKSPACE:/work" \
+            -w /work \
+            "$IMAGE" \
+            bash -lc '
+              set -euo pipefail
+
+              IFS=";" read -ra CFGS <<< "$CONFIGURATIONS"
+              for raw_cfg in "${CFGS[@]}"; do
+                cfg="$(echo "$raw_cfg" | xargs)"
+                [ -z "$cfg" ] && continue
+
+                build_dir="/work/build-linux-${TARGET_ARCH}-${cfg}"
+                install_dir="/work/install-linux-${TARGET_ARCH}-${cfg}"
+
+                cmake -S /work -B "$build_dir" -G Ninja \
+                  -DCMAKE_BUILD_TYPE="$cfg" \
+                  -DCMAKE_INSTALL_PREFIX="$install_dir" \
+                  -DBUILD_SHARED_LIBS=ON \
+                  -DBUILD_opencv_world="$WORLD_FLAG" \
+                  -DCMAKE_INSTALL_RPATH="\$ORIGIN" \
+                  -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+                  -DBUILD_TESTS=OFF \
+                  -DBUILD_PERF_TESTS=OFF \
+                  -DBUILD_EXAMPLES=OFF \
+                  -DBUILD_DOCS=OFF \
+                  -DBUILD_opencv_python3=OFF \
+                  -DBUILD_opencv_python2=OFF \
+                  -DBUILD_opencv_java=OFF \
+                  -DWITH_CUDA=OFF \
+                  -DWITH_LAPACK=OFF \
+                  -DWITH_TBB=OFF \
+                  -DWITH_IPP=OFF \
+                  -DWITH_OPENCL=OFF \
+                  -DOPENCV_ENABLE_NONFREE=OFF
+
+                cmake --build "$build_dir" --target install --parallel
+              done
+            '
+
+      - name: Upload Artifacts (${{ matrix.arch }})
+        uses: actions/upload-artifact@v7
+        with:
+          name: opencv-linux-${{ matrix.manylinux_image }}-${{ matrix.arch }}-${{ inputs.configurations }}
+          path: install-linux-${{ matrix.arch }}-*/
+          if-no-files-found: error
