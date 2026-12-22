@@ -82,6 +82,15 @@ jobs:
           ref: ${{ inputs.ref || github.ref }}
           fetch-depth: 1
 
+      - name: Allocate Swap Space to Prevent OOM
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo fallocate -l 6G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+
       - name: Set Up QEMU for Cross-Architecture Containers (${{ matrix.arch }})
         if: matrix.arch == 'aarch64'
         uses: docker/setup-qemu-action@v3
@@ -89,7 +98,6 @@ jobs:
       - name: Build Shared .so Inside manylinux (${{ matrix.arch }})
         shell: bash
         run: |
-
           set -euo pipefail
 
           IMAGE="${{ matrix.image }}"
@@ -100,6 +108,8 @@ jobs:
           docker pull "$IMAGE"
 
           docker run --rm \
+            --memory=6500m \
+            --memory-swap=12g \
             -e "CONFIGURATIONS=$CONFIGURATIONS" \
             -e "WORLD_FLAG=$WORLD_FLAG" \
             -e "TARGET_ARCH=$ARCH" \
@@ -142,6 +152,11 @@ jobs:
                 cfg="$(echo "$raw_cfg" | xargs)"
                 [ -z "$cfg" ] && continue
 
+                jobs=2
+                if [ "$cfg" = "Release" ] && [ "$WORLD_FLAG" = "OFF" ]; then
+                  jobs=3
+                fi
+
                 build_dir="/work/build-linux-${TARGET_ARCH}-${cfg}"
                 install_dir="/work/install-linux-${TARGET_ARCH}-${cfg}"
 
@@ -166,13 +181,14 @@ jobs:
                   -DWITH_OPENCL=OFF \
                   -DOPENCV_ENABLE_NONFREE=OFF
 
-                cmake --build "$build_dir" --target install --parallel
+                cmake --build "$build_dir" --target install -j "$jobs"
+                rm -rf "$build_dir"
               done
             '
 
       - name: Upload Artifacts (${{ matrix.arch }})
         uses: actions/upload-artifact@v7
         with:
-          name: opencv-linux-${{ matrix.manylinux_image }}-${{ matrix.arch }}-${{ inputs.configurations }}
+          name: opencv-linux-${{ inputs.manylinux_image }}-${{ matrix.arch }}-${{ inputs.configurations }}
           path: install-linux-${{ matrix.arch }}-*/
           if-no-files-found: error
