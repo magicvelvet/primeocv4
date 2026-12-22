@@ -145,6 +145,10 @@ jobs:
                 build_dir="/work/build-linux-${TARGET_ARCH}-${cfg}"
                 install_dir="/work/install-linux-${TARGET_ARCH}-${cfg}"
 
+                # Controls Intel IPP / IPPICV acceleration in OpenCV (defaults
+                # ON for x86/x86_64 when CV_DISABLE_OPTIMIZATION is off;
+                # inapplicable/skipped on aarch64). Adds extra
+                # download/compile/licensing overhead.
                 cmake -S /work -B "$build_dir" -G "$GENERATOR" \
                   -DCMAKE_BUILD_TYPE="$cfg" \
                   -DCMAKE_INSTALL_PREFIX="$install_dir" \
@@ -162,10 +166,6 @@ jobs:
                   -DWITH_CUDA=OFF \
                   -DWITH_LAPACK=OFF \
                   -DWITH_TBB=OFF \
-                  # Controls Intel IPP / IPPICV acceleration in OpenCV (defaults
-                  # ON for x86/x86_64 when CV_DISABLE_OPTIMIZATION is off;
-                  # inapplicable/skipped on aarch64). Adds extra
-                  # download/compile/licensing overhead.
                   -DWITH_IPP=ON \
                   -DWITH_OPENCL=ON \
                   -DOPENCV_ENABLE_NONFREE=OFF
