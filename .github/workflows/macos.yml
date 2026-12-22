@@ -8,6 +8,15 @@ on:
         required: false
         default: ""
         type: string
+      macos_image:
+        description: "GitHub-hosted macOS runner image"
+        required: true
+        default: "macos-26"
+        type: choice
+        options:
+          - macos-26
+          - macos-15
+          - macos-14
       archs:
         description: "macOS architectures to build"
         required: true
@@ -18,7 +27,7 @@ on:
           - arm64
           - x86_64
       macos_deployment_target:
-        description: "Minimum macOS deployment target (e.g. 13.0, 14.0, 15.0, 26.0)"
+        description: "Minimum macOS deployment target (e.g. 14.0, 15.0, 26.0)"
         required: true
         default: "14.0"
         type: string
@@ -38,7 +47,7 @@ on:
 
 jobs:
   prepare:
-    runs-on: macos-26
+    runs-on: ${{ inputs.macos_image }}
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
     steps:
@@ -59,7 +68,7 @@ jobs:
                   arch = "arm64"
                   cmake_osx_architectures = "arm64"
                   cpu_baseline = "NEON"
-                  cpu_dispatch = "NEON"
+                  cpu_dispatch = ""
                 }
               }
               "x86_64" {
@@ -78,7 +87,7 @@ jobs:
 
   build:
     needs: prepare
-    runs-on: macos-26
+    runs-on: ${{ inputs.macos_image }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
@@ -99,6 +108,8 @@ jobs:
 
           foreach ($cfg in $configs) {
             $trimmed = $cfg.Trim()
+            if ([string]::IsNullOrWhiteSpace($trimmed)) { continue }
+
             $buildDir = "$($env:GITHUB_WORKSPACE)/build-macos-$($env:TARGET_ARCH)-$trimmed"
             $installDir = "$($env:GITHUB_WORKSPACE)/install-macos-$($env:TARGET_ARCH)-$trimmed"
 
@@ -139,8 +150,10 @@ jobs:
             cmake @cmakeArgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-            cmake --build $buildDir --config $trimmed --target install --parallel
+            cmake --build $buildDir --config $trimmed --target install -j 2
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            Remove-Item -Recurse -Force $buildDir -ErrorAction SilentlyContinue
           }
         env:
           TARGET_ARCH: ${{ matrix.arch }}
@@ -151,7 +164,6 @@ jobs:
       - name: Upload Artifacts (${{ matrix.arch }})
         uses: actions/upload-artifact@v7
         with:
-          name: opencv-macos-${{ matrix.arch }}-${{ inputs.configurations }}
+          name: opencv-macos-${{ inputs.macos_image }}-${{ matrix.arch }}-${{ inputs.configurations }}
           path: install-macos-${{ matrix.arch }}-*/
           if-no-files-found: error
-          
